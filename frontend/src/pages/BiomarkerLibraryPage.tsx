@@ -22,25 +22,7 @@ import { biomarkerRowFromLatest } from '../lib/biomarkerRows'
 import type { HealthValue } from '../lib/api'
 import { latestByCanonical, unknownCanonicalHealthValues } from '../lib/healthValues'
 import type { BiomarkerEntry } from '../types/biomarkers'
-
-interface Layer2FindingDefinition {
-  canonical_name: string
-  plain_explanation?: string
-  reference_range?: string | null
-}
-
-export function parseLayer2Findings(raw: string | null): Layer2FindingDefinition[] {
-  if (!raw) return []
-  try {
-    const parsed = JSON.parse(raw) as {
-      findings?: Layer2FindingDefinition[]
-      layer2?: { findings?: Layer2FindingDefinition[] }
-    }
-    return parsed.findings ?? parsed.layer2?.findings ?? []
-  } catch {
-    return []
-  }
-}
+import { parseLayer2Findings } from '../lib/layer2Findings'
 
 function motdIndexForUser(userId: string | undefined, len: number): number {
   const start = new Date(new Date().getFullYear(), 0, 0)

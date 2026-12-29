@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { UploadModal } from './UploadModal'
+import { ToastProvider } from './Toast'
 import { api } from '../lib/api'
 import { pollWithBackoff } from '../lib/poll'
 
@@ -36,9 +37,11 @@ const mockPollWithBackoff = vi.mocked(pollWithBackoff)
 
 function renderModal(props: Partial<React.ComponentProps<typeof UploadModal>> = {}) {
   return render(
-    <MemoryRouter>
-      <UploadModal isOpen={true} onClose={vi.fn()} {...props} />
-    </MemoryRouter>,
+    <ToastProvider>
+      <MemoryRouter>
+        <UploadModal isOpen={true} onClose={vi.fn()} {...props} />
+      </MemoryRouter>
+    </ToastProvider>,
   )
 }
 

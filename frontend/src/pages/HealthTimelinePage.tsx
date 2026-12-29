@@ -301,11 +301,14 @@ export function HealthTimelinePage() {
   const focusCanonical = searchParams.get('canonical')
   const spotlightCanonical = focusCanonical ?? stickySpotlight
 
-  useEffect(() => {
+  // Apply ?filter=flagged during render whenever the URL params change
+  const [seenParams, setSeenParams] = useState<URLSearchParams | null>(null)
+  if (seenParams !== searchParams) {
+    setSeenParams(searchParams)
     if (searchParams.get('filter') === 'flagged') {
       setFilterMode('Flagged')
     }
-  }, [searchParams])
+  }
 
   const { activeMemberId } = useFamilyMember()
   const { fromDate, toDate } = useMemo(() => getDateRange(preset), [preset])

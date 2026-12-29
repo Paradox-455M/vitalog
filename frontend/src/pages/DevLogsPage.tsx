@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabaseClient'
 
 interface LogEvent {
@@ -93,71 +93,68 @@ export default function DevLogsPage() {
   const [errorMsg, setErrorMsg] = useState('')
   const [reconnectKey, setReconnectKey] = useState(0)
   const bottomRef = useRef<HTMLDivElement>(null)
-  const abortRef = useRef<AbortController | null>(null)
 
-  const connect = useCallback(async () => {
-    abortRef.current?.abort()
-    const abort = new AbortController()
-    abortRef.current = abort
-    setStatus('connecting')
-    setErrorMsg('')
-
-    const { data: { session } } = await supabase.auth.getSession()
-    const token = session?.access_token ?? ''
-
-    try {
-      const resp = await fetch(`${getApiBaseUrl()}/api/dev/logs/stream`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: abort.signal,
-      })
-
-      if (!resp.ok) {
-        setStatus('error')
-        setErrorMsg(`HTTP ${resp.status} — is the backend running in dev mode?`)
-        return
-      }
-
-      setStatus('connected')
-      const reader = resp.body!.getReader()
-      const decoder = new TextDecoder()
-      let buf = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buf += decoder.decode(value, { stream: true })
-
-        const parts = buf.split('\n\n')
-        buf = parts.pop() ?? ''
-
-        for (const chunk of parts) {
-          const dataLine = chunk.split('\n').find(l => l.startsWith('data:'))
-          if (!dataLine) continue
-          try {
-            const ev: LogEvent = JSON.parse(dataLine.slice(5).trim())
-            setEvents(prev => [...prev, ev])
-          } catch { /* skip malformed */ }
-        }
-      }
-
-      // Stream closed — auto-reconnect after 1 s (backend restart / network blip).
-      if (!abort.signal.aborted) {
-        await new Promise(r => setTimeout(r, 1000))
-        setReconnectKey(k => k + 1)
-      }
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return
-      setStatus('error')
-      setErrorMsg(String(err))
-    }
-  }, [])
-
+  // reconnectKey is a dependency so that bumping it re-runs the connection.
   useEffect(() => {
+    const abort = new AbortController()
+
+    async function connect() {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (abort.signal.aborted) return
+      const token = session?.access_token ?? ''
+      setStatus('connecting')
+      setErrorMsg('')
+
+      try {
+        const resp = await fetch(`${getApiBaseUrl()}/api/dev/logs/stream`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: abort.signal,
+        })
+
+        if (!resp.ok) {
+          setStatus('error')
+          setErrorMsg(`HTTP ${resp.status} — is the backend running in dev mode?`)
+          return
+        }
+
+        setStatus('connected')
+        const reader = resp.body!.getReader()
+        const decoder = new TextDecoder()
+        let buf = ''
+
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buf += decoder.decode(value, { stream: true })
+
+          const parts = buf.split('\n\n')
+          buf = parts.pop() ?? ''
+
+          for (const chunk of parts) {
+            const dataLine = chunk.split('\n').find(l => l.startsWith('data:'))
+            if (!dataLine) continue
+            try {
+              const ev: LogEvent = JSON.parse(dataLine.slice(5).trim())
+              setEvents(prev => [...prev, ev])
+            } catch { /* skip malformed */ }
+          }
+        }
+
+        // Stream closed — auto-reconnect after 1 s (backend restart / network blip).
+        if (!abort.signal.aborted) {
+          await new Promise(r => setTimeout(r, 1000))
+          setReconnectKey(k => k + 1)
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return
+        setStatus('error')
+        setErrorMsg(String(err))
+      }
+    }
+
     void connect()
-    return () => abortRef.current?.abort()
-  // reconnectKey intentionally included to re-run connect on auto-reconnect.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connect, reconnectKey])
+    return () => abort.abort()
+  }, [reconnectKey])
 
   useEffect(() => {
     if (autoScroll) {

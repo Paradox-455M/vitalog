@@ -3,6 +3,7 @@ import { render, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { ReportsPage } from './ReportsPage'
+import { ToastProvider } from '../components/Toast'
 import { api } from '../lib/api'
 import { pollWithBackoff } from '../lib/poll'
 
@@ -69,9 +70,11 @@ const mockPollWithBackoff = vi.mocked(pollWithBackoff)
 function renderReportsPage(queryClient: QueryClient) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <ReportsPage />
-      </MemoryRouter>
+      <ToastProvider>
+        <MemoryRouter>
+          <ReportsPage />
+        </MemoryRouter>
+      </ToastProvider>
     </QueryClientProvider>,
   )
 }

@@ -322,12 +322,10 @@ export function ReportDetailPage() {
     }
   }, [])
 
-  /* eslint-disable react-hooks/set-state-in-effect -- load report on id change */
   useEffect(() => {
     if (!id) return
     fetchData(id)
   }, [id, fetchData])
-  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Poll while processing with exponential backoff.
   const abortRef = useRef<AbortController | null>(null)

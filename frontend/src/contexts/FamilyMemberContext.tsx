@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useEffect, useMemo } from 'react'
+/* eslint-disable react-refresh/only-export-components -- provider + its hook */
+import { createContext, useContext, useState, useMemo } from 'react'
 import { useFamilyMembers } from '../hooks/useFamilyMembers'
 import type { FamilyMember } from '../lib/api'
 
@@ -13,17 +14,11 @@ const FamilyMemberContext = createContext<FamilyMemberContextValue | null>(null)
 
 export function FamilyMemberProvider({ children }: { children: React.ReactNode }) {
   const { members } = useFamilyMembers()
-  const [activeMemberId, setActiveMemberId] = useState<string | null>(null)
+  const [selectedMemberId, setActiveMemberId] = useState<string | null>(null)
 
-  // Safety: if active member is deleted (no longer in list), reset to null
-  useEffect(() => {
-    if (activeMemberId && members.length > 0) {
-      const exists = members.some((m) => m.id === activeMemberId)
-      if (!exists) {
-        setActiveMemberId(null)
-      }
-    }
-  }, [activeMemberId, members])
+  // Safety: if the selected member is deleted (no longer in list), fall back to Self
+  const isDeleted = members.length > 0 && !members.some((m) => m.id === selectedMemberId)
+  const activeMemberId = isDeleted ? null : selectedMemberId
 
   const activeMemberName = useMemo(() => {
     if (!activeMemberId) return 'Self'
