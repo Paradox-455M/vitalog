@@ -204,7 +204,7 @@ export function BiomarkerLibraryPage() {
 
   const { members, loading: familyLoading } = useFamilyMembers()
   const { healthValues, loading, error, refetch } = useHealthValues({ familyMemberId })
-  const { documents: completeDocs } = useDocuments({ status: 'complete', limit: 100 })
+  const { documents: completeDocs } = useDocuments({ status: 'complete', limit: 100, includeFindings: true })
 
   const familyFilterName = members.find((m) => m.id === familyMemberId)?.name
 

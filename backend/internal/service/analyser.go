@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -56,13 +60,18 @@ type PipelineResult struct {
 	Layer2 PipelineLayer2 `json:"layer2"`
 }
 
+// ErrAnalyserBusy means the analyser's job queue is full.
+var ErrAnalyserBusy = errors.New("analyser queue is full")
+
 type AnalyserService struct {
+	apiKey  string // identifies the backend so the analyser does not rate limit it
 	baseURL string
 	client  *http.Client
 }
 
-func NewAnalyserService(baseURL string) *AnalyserService {
+func NewAnalyserService(baseURL, apiKey string) *AnalyserService {
 	return &AnalyserService{
+		apiKey:  apiKey,
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		client: &http.Client{
 			Timeout: 18 * time.Minute,
@@ -89,13 +98,48 @@ func mimeTypeFromFilename(fileName string) string {
 	}
 }
 
+// maxFlattenPixels bounds the memory used to decode an uploaded PNG.
+const maxFlattenPixels = 40_000_000
+
+// flattenPNG puts a transparent PNG on a white background; vision models can
+// render transparency as black, hiding black text. Anything else, including a
+// file that cannot be decoded, is returned unchanged.
+func flattenPNG(data []byte) []byte {
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || int64(cfg.Width)*int64(cfg.Height) > maxFlattenPixels {
+		return data
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data
+	}
+	if o, ok := img.(interface{ Opaque() bool }); ok && o.Opaque() {
+		return data
+	}
+	flat := image.NewRGBA(img.Bounds())
+	draw.Draw(flat, flat.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(flat, flat.Bounds(), img, img.Bounds().Min, draw.Over)
+	out := &bytes.Buffer{}
+	if err := png.Encode(out, flat); err != nil {
+		return data
+	}
+	return out.Bytes()
+}
+
 // buildMultipartBody constructs the multipart form body for the analyser.
 // extraFields is a map of additional text fields to add to the form.
 func buildMultipartBody(fileName string, fileBytes []byte, extraFields map[string]string) (bodyBytes []byte, contentType string, err error) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
-	mimeType := mimeTypeFromFilename(fileName)
+	// Trust the content over the name: phone uploads can lack a usable extension.
+	mimeType := http.DetectContentType(fileBytes)
+	if mimeType != "application/pdf" && !strings.HasPrefix(mimeType, "image/") {
+		mimeType = mimeTypeFromFilename(fileName)
+	}
+	if mimeType == "image/png" {
+		fileBytes = flattenPNG(fileBytes)
+	}
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="reportFile"; filename="%s"`, fileName))
 	h.Set("Content-Type", mimeType)
@@ -143,6 +187,7 @@ func (s *AnalyserService) AnalyzeFile(ctx context.Context, fileName string, file
 		}
 		req.Header.Set("Content-Type", contentType)
 
+		s.authorize(req)
 		result, err := s.doRequest(req)
 		if err == nil {
 			return result, nil
@@ -172,18 +217,28 @@ func (s *AnalyserService) AnalyzeFileAsync(ctx context.Context, fileName string,
 	}
 	req.Header.Set("Content-Type", contentType)
 
+	s.authorize(req)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("call analyser async: %w", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return ErrAnalyserBusy
+	}
 	if resp.StatusCode != http.StatusAccepted {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("analyser async returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	return nil
+}
+
+func (s *AnalyserService) authorize(req *http.Request) {
+	if s.apiKey != "" {
+		req.Header.Set("X-Analyser-Key", s.apiKey)
+	}
 }
 
 func (s *AnalyserService) doRequest(req *http.Request) (*PipelineResult, error) {

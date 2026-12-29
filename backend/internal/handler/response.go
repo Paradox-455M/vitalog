@@ -30,3 +30,8 @@ func respondError(w http.ResponseWriter, status int, message string) {
 func respondCodedError(w http.ResponseWriter, status int, message, code string) {
 	respondJSON(w, status, CodedErrorResponse{Error: message, Code: code})
 }
+
+// SetCacheControl sets the Cache-Control header before any response body is written.
+func SetCacheControl(w http.ResponseWriter, directive string) {
+	w.Header().Set("Cache-Control", directive)
+}

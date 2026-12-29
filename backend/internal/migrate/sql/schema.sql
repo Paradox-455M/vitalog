@@ -12,6 +12,14 @@ create table if not exists public.profiles (
   plan text not null default 'free'
 );
 
+-- DPDP Act 2023: consent timestamp and soft-delete support
+alter table public.profiles
+  add column if not exists consent_given_at timestamptz,
+  add column if not exists deleted_at timestamptz;
+
+create index if not exists profiles_deleted_at_idx on public.profiles (deleted_at)
+  where deleted_at is not null;
+
 create table if not exists public.family_members (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete cascade,

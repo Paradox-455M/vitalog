@@ -12,6 +12,7 @@ interface UseDocumentsOptions {
   toDate?: string
   limit?: number
   offset?: number
+  includeFindings?: boolean
 }
 
 interface UseDocumentsResult {
@@ -23,8 +24,10 @@ interface UseDocumentsResult {
 }
 
 export function useDocuments(options?: UseDocumentsOptions): UseDocumentsResult {
+  // Full-findings results use their own key: list polling writes summary-only rows
+  // into every ['documents'] cache entry.
   const queryKey = [
-    'documents',
+    options?.includeFindings ? 'document-findings' : 'documents',
     options?.familyMemberId,
     options?.documentType,
     options?.status,
@@ -48,6 +51,7 @@ export function useDocuments(options?: UseDocumentsOptions): UseDocumentsResult 
       to_date: options?.toDate,
       limit: options?.limit,
       offset: options?.offset,
+      include: options?.includeFindings ? 'findings' : undefined,
     }),
   })
 
@@ -98,6 +102,7 @@ export function useUpload(): UseUploadResult {
       api.documents.upload(file, familyMemberId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['documents'] })
+      void queryClient.invalidateQueries({ queryKey: ['document-findings'] })
       void queryClient.invalidateQueries({ queryKey: ['profile'] })
     },
   })

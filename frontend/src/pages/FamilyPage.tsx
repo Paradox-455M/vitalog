@@ -20,6 +20,18 @@ function initialsFromName(name: string): string {
 
 type MemberStats = { reportCount: number; valueCount: number; lastUpload: string | null }
 
+// The server returns at most 100 documents per request.
+async function listAllDocuments() {
+  const first = await api.documents.list({ limit: 100 })
+  const items = [...first.items]
+  while (items.length < first.total) {
+    const next = await api.documents.list({ limit: 100, offset: items.length })
+    if (next.items.length === 0) break
+    items.push(...next.items)
+  }
+  return items
+}
+
 function buildMemberStats(
   members: FamilyMember[],
   documents: Document[],
@@ -165,8 +177,8 @@ export function FamilyPage() {
     }
     setStatsLoading(true)
     try {
-      const [docsPage, hvs] = await Promise.all([api.documents.list({ limit: 1000 }), api.healthValues.list()])
-      setStatsByMember(buildMemberStats(members, docsPage.items, hvs))
+      const [docs, hvs] = await Promise.all([listAllDocuments(), api.healthValues.list()])
+      setStatsByMember(buildMemberStats(members, docs, hvs))
     } catch {
       setStatsByMember(new Map())
     } finally {
@@ -336,11 +348,11 @@ export function FamilyPage() {
         )}
 
         <div className="mt-16 lg:mt-24 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-          <div className="lg:col-span-5 relative">
+          <div className="lg:col-span-5">
             <div className="aspect-square rounded-xl bg-surface-container-high flex items-center justify-center">
               <span className="material-symbols-outlined text-on-surface-variant text-[72px]">family_restroom</span>
             </div>
-            <div className="absolute -bottom-6 -right-6 bg-surface-container text-on-surface p-6 rounded-xl max-w-[200px] border border-outline-variant/20 shadow-md">
+            <div className="mt-4 bg-surface-container text-on-surface p-6 rounded-xl border border-outline-variant/20 shadow-md">
               <span className="material-symbols-outlined text-secondary mb-2">verified</span>
               <p className="text-xs text-on-surface-variant leading-relaxed">
                 Family profiles help you keep each person’s reports organized in one place.

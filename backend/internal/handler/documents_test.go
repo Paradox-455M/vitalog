@@ -2,6 +2,7 @@ package handler
 
 import (
 	"testing"
+	"time"
 )
 
 func ptrStr(s string) *string { return &s }
@@ -87,6 +88,24 @@ func TestParseRangeBounds(t *testing.T) {
 		wantLow  *float64
 		wantHigh *float64
 	}{
+		{
+			name:     "spaced range with unit",
+			input:    ptrStr("12.0 - 15.5 g/dL"),
+			wantLow:  floatPtr(12.0),
+			wantHigh: floatPtr(15.5),
+		},
+		{
+			name:     "spaced en dash with unit",
+			input:    ptrStr("13 – 17 g/dL"),
+			wantLow:  floatPtr(13.0),
+			wantHigh: floatPtr(17.0),
+		},
+		{
+			name:     "spaced less than with unit",
+			input:    ptrStr("< 200 mg/dL"),
+			wantLow:  nil,
+			wantHigh: floatPtr(200.0),
+		},
 		{
 			name:     "nil input",
 			input:    nil,
@@ -179,4 +198,33 @@ func derefFloat(f *float64) interface{} {
 		return nil
 	}
 	return *f
+}
+
+func TestParseReportDate(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	for in, want := range map[string]string{
+		"2025-05-10":          "2025-05-10",
+		"2025-05-10T09:30:00": "2025-05-10",
+		"10/05/2025":          "2025-05-10", // day first
+		"10/05/2025 09:30 AM": "2025-05-10",
+		"10-05-25":            "2025-05-10",
+		"10-May-2025":         "2025-05-10",
+		"10 OCT 2025":         "2025-10-10",
+		"10 May, 2025 09:30":  "2025-05-10",
+		"May 10, 2025":        "2025-05-10",
+		"2030-01-01":          "", // future
+		"not printed":         "",
+		"":                    "",
+	} {
+		got := ""
+		if d := parseReportDate(&in, now); d != nil {
+			got = d.Format("2006-01-02")
+		}
+		if got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	if parseReportDate(nil, now) != nil {
+		t.Error("nil input should give nil")
+	}
 }

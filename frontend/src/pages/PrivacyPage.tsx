@@ -204,6 +204,23 @@ export function PrivacyPage() {
           </button>
         </div>
 
+        {/* AI Processing Disclosure — DPDP Act 2023 */}
+        <div className="col-span-12 bg-amber/10 border border-amber/30 rounded-xl p-8 mt-4">
+          <div className="flex items-start gap-4">
+            <span className="material-symbols-outlined text-amber text-2xl shrink-0 mt-0.5">smart_toy</span>
+            <div>
+              <h3 className="font-serif text-xl font-bold text-on-surface mb-2">AI Processing &amp; Data Transfers</h3>
+              <p className="text-sm text-on-surface-variant leading-relaxed">
+                To generate health insights, your document content is processed by{' '}
+                <strong>Anthropic's Claude AI</strong> (anthropic.com), hosted on servers in the{' '}
+                <strong>United States</strong>. Anthropic does not retain your data beyond the API call.
+                You consented to this when you created your account. If you wish to withdraw consent,
+                you may delete your account below — all data will be permanently removed.
+              </p>
+            </div>
+          </div>
+        </div>
+
         <div className="col-span-12 grid grid-cols-1 md:grid-cols-2 gap-6 mt-4">
           <div className="bg-surface-container-low p-8 rounded-xl border border-outline-variant/20 flex flex-col justify-between">
             <div>

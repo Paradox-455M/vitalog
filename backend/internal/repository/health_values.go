@@ -22,6 +22,8 @@ func NewHealthValueRepository(pool *pgxpool.Pool, cryptoSvc *crypto.Service) *He
 	return &HealthValueRepository{pool: pool, crypto: cryptoSvc}
 }
 
+// CreateBatch saves all values in one round trip and one transaction: either
+// every value is stored or none is.
 func (r *HealthValueRepository) CreateBatch(ctx context.Context, ownerID uuid.UUID, values []model.HealthValue) error {
 	if len(values) == 0 {
 		return nil
@@ -33,9 +35,9 @@ func (r *HealthValueRepository) CreateBatch(ctx context.Context, ownerID uuid.UU
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`
 
+	// Encrypt before opening the transaction: fetching the key needs its own pool connection.
+	batch := &pgx.Batch{}
 	for _, v := range values {
-		v.ID = uuid.New()
-
 		valEnc, err := r.crypto.EncryptFloat64(ctx, ownerID, v.Value)
 		if err != nil {
 			return fmt.Errorf("encrypt value: %w", err)
@@ -48,60 +50,69 @@ func (r *HealthValueRepository) CreateBatch(ctx context.Context, ownerID uuid.UU
 		if err != nil {
 			return fmt.Errorf("encrypt reference_high: %w", err)
 		}
-
-		_, err = r.pool.Exec(ctx, query,
-			v.ID,
-			v.DocumentID,
-			v.FamilyMemberID,
-			v.CanonicalName,
-			v.DisplayName,
-			valEnc,
-			v.Unit,
-			refLowEnc,
-			refHighEnc,
-			v.IsFlagged,
-			v.ReportDate,
-		)
+		batch.Queue(query, uuid.New(), v.DocumentID, v.FamilyMemberID, v.CanonicalName, v.DisplayName,
+			valEnc, v.Unit, refLowEnc, refHighEnc, v.IsFlagged, v.ReportDate)
 	}
-	return nil
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after commit
+
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("insert health values: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
-// GetPreviousValue returns the most recent value for a given canonical_name before beforeDate.
-// Returns (value, true, nil) when found; (0, false, nil) when no prior value exists.
-func (r *HealthValueRepository) GetPreviousValue(ctx context.Context, ownerID uuid.UUID, canonicalName string, familyMemberID *uuid.UUID, beforeDate time.Time) (float64, bool, error) {
+// GetPreviousValues returns, for each canonical name, the most recent value dated
+// before beforeDate. Names with no prior value are absent from the map.
+func (r *HealthValueRepository) GetPreviousValues(ctx context.Context, ownerID uuid.UUID, canonicalNames []string, familyMemberID *uuid.UUID, beforeDate time.Time) (map[string]float64, error) {
+	result := make(map[string]float64)
+	if len(canonicalNames) == 0 {
+		return result, nil
+	}
+
 	query := `
-		SELECT hv.value
+		SELECT DISTINCT ON (hv.canonical_name) hv.canonical_name, hv.value
 		FROM health_values hv
 		JOIN documents d ON d.id = hv.document_id
 		WHERE d.owner_id = $1 AND d.deleted_at IS NULL
-		  AND hv.canonical_name = $2
+		  AND hv.canonical_name = ANY($2)
 		  AND hv.report_date < $3
+		  AND hv.family_member_id IS NOT DISTINCT FROM $4
+		ORDER BY hv.canonical_name, hv.report_date DESC
 	`
-	args := []interface{}{ownerID, canonicalName, beforeDate}
-	argNum := 4
-
-	if familyMemberID != nil {
-		query += fmt.Sprintf(" AND hv.family_member_id = $%d", argNum)
-		args = append(args, *familyMemberID)
-	} else {
-		query += " AND hv.family_member_id IS NULL"
+	rows, err := r.pool.Query(ctx, query, ownerID, canonicalNames, beforeDate, familyMemberID)
+	if err != nil {
+		return nil, err
 	}
 
-	query += " ORDER BY hv.report_date DESC LIMIT 1"
-
-	var encVal []byte
-	err := r.pool.QueryRow(ctx, query, args...).Scan(&encVal)
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return 0, false, nil
+	// Read every row before decrypting, so the connection is free if the key must be fetched.
+	encrypted := make(map[string][]byte)
+	for rows.Next() {
+		var name string
+		var enc []byte
+		if err := rows.Scan(&name, &enc); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		return 0, false, err
+		encrypted[name] = enc
 	}
-	value, err := r.crypto.DecryptToFloat64(ctx, ownerID, encVal)
-	if err != nil {
-		return 0, false, err
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return value, true, nil
+
+	for name, enc := range encrypted {
+		value, err := r.crypto.DecryptToFloat64(ctx, ownerID, enc)
+		if err != nil {
+			return nil, err
+		}
+		result[name] = value
+	}
+	return result, nil
 }
 
 // GetByDocumentID returns health values only for non-deleted documents owned by ownerID.
@@ -182,6 +193,9 @@ func (r *HealthValueRepository) ListByUser(ctx context.Context, userID uuid.UUID
 			query += fmt.Sprintf(" AND hv.report_date <= $%d", argNum)
 			args = append(args, *filter.ToDate)
 			argNum++
+		}
+		if filter.FlaggedOnly {
+			query += " AND hv.is_flagged"
 		}
 	}
 
@@ -312,9 +326,9 @@ func (r *HealthValueRepository) GetFlaggedBatch(ctx context.Context, userID uuid
 	}
 
 	query := `
-		SELECT document_id, canonical_name, display_name, value, unit, is_flagged
+		SELECT id, document_id, canonical_name, display_name, value, unit, reference_low, reference_high, is_flagged
 		FROM (
-			SELECT document_id, canonical_name, display_name, value, unit, is_flagged,
+			SELECT id, document_id, canonical_name, display_name, value, unit, reference_low, reference_high, is_flagged,
 			       ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY canonical_name) AS rn
 			FROM health_values
 			WHERE document_id = ANY($1) AND is_flagged = true
@@ -332,8 +346,8 @@ func (r *HealthValueRepository) GetFlaggedBatch(ctx context.Context, userID uuid
 	for rows.Next() {
 		var docID uuid.UUID
 		var summary model.FlaggedValueSummary
-		var valEnc []byte
-		if err := rows.Scan(&docID, &summary.CanonicalName, &summary.DisplayName, &valEnc, &summary.Unit, &summary.IsFlagged); err != nil {
+		var valEnc, refLowEnc, refHighEnc []byte
+		if err := rows.Scan(&summary.ID, &docID, &summary.CanonicalName, &summary.DisplayName, &valEnc, &summary.Unit, &refLowEnc, &refHighEnc, &summary.IsFlagged); err != nil {
 			return nil, err
 		}
 		val, err := r.crypto.DecryptToFloat64(ctx, userID, valEnc)
@@ -341,6 +355,12 @@ func (r *HealthValueRepository) GetFlaggedBatch(ctx context.Context, userID uuid
 			return nil, fmt.Errorf("decrypt flagged value: %w", err)
 		}
 		summary.Value = val
+		if summary.ReferenceLow, err = r.crypto.DecryptToOptFloat64(ctx, userID, refLowEnc); err != nil {
+			return nil, fmt.Errorf("decrypt flagged reference_low: %w", err)
+		}
+		if summary.ReferenceHigh, err = r.crypto.DecryptToOptFloat64(ctx, userID, refHighEnc); err != nil {
+			return nil, fmt.Errorf("decrypt flagged reference_high: %w", err)
+		}
 		result[docID] = append(result[docID], summary)
 	}
 	return result, rows.Err()

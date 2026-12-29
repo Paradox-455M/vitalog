@@ -16,8 +16,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -35,7 +37,16 @@ const extractionConcurrency = 10
 // freeTierMaxDocuments is the max non-deleted documents for non-pro plans; keep aligned with frontend FREE_TIER_MAX_DOCUMENTS.
 const freeTierMaxDocuments = 3
 
+// asyncStarts remembers when each async extraction began, so the callback can log
+// its total duration. Package-level because Upload and Extract use separate handlers.
+var asyncStarts sync.Map // document ID -> time.Time
+
 const errCodeFreeUploadLimit = "free_upload_limit"
+
+var spacedDash = regexp.MustCompile(`\s*-\s*`)
+
+// isoTimeSeparator matches the "T" between an ISO date and its time.
+var isoTimeSeparator = regexp.MustCompile(`^(\s*\d{4}-\d{2}-\d{2})T`)
 
 var unsafeFilenameChars = regexp.MustCompile(`[^a-zA-Z0-9._\- ]`)
 
@@ -55,6 +66,8 @@ type DocumentHandler struct {
 	serverCtx       context.Context
 	callbackBaseURL string // base URL of this server, used to build analyser callback URLs
 	callbackSecret  string // HMAC key for signing/verifying callback tokens
+	staleMinutes    int    // minutes before a stuck "processing" doc is marked failed (0 = disabled)
+	slams           int    // extraction SLA in milliseconds; breaches are logged as warnings
 }
 
 func NewDocumentHandler(
@@ -71,8 +84,9 @@ func NewDocumentHandler(
 		Decrypt(ctx context.Context, userID uuid.UUID, ciphertext []byte) ([]byte, error)
 	},
 	callbackBaseURL, callbackSecret string,
+	staleMinutes, slams int,
 ) *DocumentHandler {
-	return &DocumentHandler{
+	h := &DocumentHandler{
 		docRepo:         docRepo,
 		hvRepo:          hvRepo,
 		profileRepo:     profileRepo,
@@ -85,7 +99,13 @@ func NewDocumentHandler(
 		serverCtx:       serverCtx,
 		callbackBaseURL: callbackBaseURL,
 		callbackSecret:  callbackSecret,
+		staleMinutes:    staleMinutes,
+		slams:           slams,
 	}
+	if staleMinutes > 0 {
+		go h.startStaleDetector()
+	}
+	return h
 }
 
 func (h *DocumentHandler) Upload(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +229,7 @@ func (h *DocumentHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	observability.Publish("info", "extraction_queued", map[string]any{
 		"doc_id": doc.ID.String(),
 	})
-	go h.runExtraction(doc)
+	go h.runExtraction(doc, fileData)
 
 	respondJSON(w, http.StatusCreated, doc)
 }
@@ -285,6 +305,14 @@ func (h *DocumentHandler) List(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 {
 		limit = 20
 	}
+	// Lists send only the summary of each explanation unless the caller needs the findings.
+	if q.Get("include") != "findings" {
+		for i := range items {
+			items[i].ExplanationText = summaryOnly(items[i].ExplanationText)
+		}
+	}
+
+	SetCacheControl(w, "no-store")
 	respondJSON(w, http.StatusOK, model.PaginatedDocuments{
 		Items:  items,
 		Total:  total,
@@ -350,6 +378,7 @@ func (h *DocumentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		HealthValues: healthValues,
 	}
 
+	SetCacheControl(w, "no-store")
 	respondJSON(w, http.StatusOK, result)
 }
 
@@ -467,6 +496,8 @@ func (h *DocumentHandler) ListHealthValues(w http.ResponseWriter, r *http.Reques
 		filter.FamilyMemberID = &parsed
 	}
 
+	filter.FlaggedOnly = r.URL.Query().Get("flagged") == "true"
+
 	if canonical := r.URL.Query().Get("canonical_name"); canonical != "" {
 		filter.CanonicalName = &canonical
 	}
@@ -493,6 +524,7 @@ func (h *DocumentHandler) ListHealthValues(w http.ResponseWriter, r *http.Reques
 		values = []model.HealthValue{}
 	}
 
+	SetCacheControl(w, "private, max-age=30")
 	respondJSON(w, http.StatusOK, values)
 }
 
@@ -541,6 +573,7 @@ func (h *DocumentHandler) Timeline(w http.ResponseWriter, r *http.Request) {
 // markFailed sets extraction_status to "failed" using a fresh context so it
 // succeeds even when the main extraction ctx has already expired.
 func (h *DocumentHandler) markFailed(ownerID, docID uuid.UUID, reason string) {
+	asyncStarts.Delete(docID)
 	cleanCtx, cancel := context.WithTimeout(h.serverCtx, 10*time.Second)
 	defer cancel()
 	_ = h.docRepo.UpdateStatus(cleanCtx, ownerID, docID, model.ExtractionStatusFailed)
@@ -549,6 +582,41 @@ func (h *DocumentHandler) markFailed(ownerID, docID uuid.UUID, reason string) {
 		"status": "failed",
 		"reason": reason,
 	})
+	sentry.WithScope(func(scope *sentry.Scope) {
+		scope.SetTag("doc_id", docID.String())
+		scope.SetTag("owner_id", ownerID.String())
+		sentry.CaptureMessage(fmt.Sprintf("extraction failed: %s", reason))
+	})
+	if h.notifRepo != nil {
+		docIDCopy := docID
+		_ = h.notifRepo.Create(cleanCtx, ownerID, "extraction_failed",
+			"Report processing failed",
+			"We couldn't process your report — your file is safe. Tap to retry.",
+			&docIDCopy, nil)
+	}
+}
+
+// startStaleDetector runs every 5 minutes and marks documents stuck in "processing"
+// for longer than h.staleMinutes as failed.
+func (h *DocumentHandler) startStaleDetector() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.serverCtx.Done():
+			return
+		case <-ticker.C:
+			stale, err := h.docRepo.ListStaleProcessing(h.serverCtx, time.Duration(h.staleMinutes)*time.Minute)
+			if err != nil {
+				slog.Error("stale detector: query failed", "error", err)
+				continue
+			}
+			for _, doc := range stale {
+				slog.Warn("stale detector: marking failed", "doc_id", doc.ID, "owner_id", doc.OwnerID)
+				h.markFailed(doc.OwnerID, doc.ID, "processing_timeout")
+			}
+		}
+	}
 }
 
 // makeCallbackURL builds a signed URL the analyser will POST results back to.
@@ -565,11 +633,12 @@ func (h *DocumentHandler) makeCallbackURL(docID, ownerID uuid.UUID) string {
 func (h *DocumentHandler) persistExtractionResult(ctx context.Context, doc *model.Document, result *service.PipelineResult) {
 	log := slog.With("doc_id", doc.ID, "owner_id", doc.OwnerID)
 
+	// A date we cannot read stays empty on the document. Health values require one
+	// for the timeline, so they fall back to the current date.
+	reportDatePtr := parseReportDate(result.Layer1.PatientInfo.ReportDate, time.Now())
 	reportDate := time.Now()
-	if result.Layer1.PatientInfo.ReportDate != nil {
-		if t, err := time.Parse("2006-01-02", *result.Layer1.PatientInfo.ReportDate); err == nil {
-			reportDate = t
-		}
+	if reportDatePtr != nil {
+		reportDate = *reportDatePtr
 	}
 
 	var healthValues []model.HealthValue
@@ -600,16 +669,27 @@ func (h *DocumentHandler) persistExtractionResult(ctx context.Context, doc *mode
 		})
 	}
 
+	// A photo with nothing readable must fail visibly, not show as "all clear".
+	if len(healthValues) == 0 && doc.FileType != nil && strings.HasPrefix(strings.ToLower(*doc.FileType), "image/") {
+		h.markFailed(doc.OwnerID, doc.ID, "no_values_in_image")
+		return
+	}
+
 	// Flag values where the delta vs the previous report exceeds 15% (CLAUDE.md rule #3).
-	for i, hv := range healthValues {
-		if hv.IsFlagged {
-			continue // already flagged by reference range
+	saveStart := time.Now()
+	var names []string
+	for _, hv := range healthValues {
+		if !hv.IsFlagged { // the rest are already flagged by reference range
+			names = append(names, hv.CanonicalName)
 		}
-		prev, ok, err := h.hvRepo.GetPreviousValue(ctx, doc.OwnerID, hv.CanonicalName, hv.FamilyMemberID, reportDate)
-		if err == nil && ok && prev != 0 {
-			if math.Abs((hv.Value-prev)/prev)*100 > 15 {
-				healthValues[i].IsFlagged = true
-			}
+	}
+	previous, err := h.hvRepo.GetPreviousValues(ctx, doc.OwnerID, names, doc.FamilyMemberID, reportDate)
+	if err != nil {
+		log.Warn("extraction: previous values unavailable, skipping trend flags", "error", err)
+	}
+	for i, hv := range healthValues {
+		if prev := previous[hv.CanonicalName]; !hv.IsFlagged && prev != 0 {
+			healthValues[i].IsFlagged = math.Abs((hv.Value-prev)/prev)*100 > 15
 		}
 	}
 
@@ -622,7 +702,6 @@ func (h *DocumentHandler) persistExtractionResult(ctx context.Context, doc *mode
 	explanationPayload, _ := json.Marshal(result.Layer2)
 	explanation := string(explanationPayload)
 	docType := inferDocumentType(result, doc.FileType)
-	reportDatePtr := &reportDate
 
 	if err := h.docRepo.UpdateExtraction(ctx, doc.OwnerID, doc.ID, &docType, result.Layer1.PatientInfo.LabName, reportDatePtr, explanation); err != nil {
 		log.Error("extraction: failed to update document", "error", err)
@@ -635,6 +714,7 @@ func (h *DocumentHandler) persistExtractionResult(ctx context.Context, doc *mode
 		"health_values": len(healthValues),
 	})
 
+	log.Info("extraction: timing", "stage", "save", "ms", time.Since(saveStart).Milliseconds())
 	h.emitExtractionNotifications(ctx, doc, healthValues, result.Layer1.PatientInfo.LabName)
 	log.Info("extraction: complete", "health_values", len(healthValues))
 	observability.Publish("info", "extraction_completed", map[string]any{
@@ -643,9 +723,10 @@ func (h *DocumentHandler) persistExtractionResult(ctx context.Context, doc *mode
 	})
 }
 
-// runExtraction downloads the file, calls the analyser, and persists results.
+// runExtraction calls the analyser and persists results. fileBytes is the plaintext
+// file when the caller already has it (a new upload); nil means fetch it from storage.
 // Called in a goroutine — all errors are logged, never returned.
-func (h *DocumentHandler) runExtraction(doc *model.Document) {
+func (h *DocumentHandler) runExtraction(doc *model.Document, fileBytes []byte) {
 	// M3: Acquire bounded semaphore to cap concurrent analyser calls.
 	select {
 	case h.extractionSem <- struct{}{}:
@@ -662,35 +743,32 @@ func (h *DocumentHandler) runExtraction(doc *model.Document) {
 
 	log := slog.With("doc_id", doc.ID, "owner_id", doc.OwnerID)
 	log.Info("extraction: starting")
+	extractionStart := time.Now()
 	observability.Publish("info", "extraction_started", map[string]any{
 		"doc_id":   doc.ID.String(),
 		"owner_id": doc.OwnerID.String(),
 	})
 
-	mimeType := ""
-	if doc.FileType != nil {
-		mimeType = strings.ToLower(*doc.FileType)
-	}
-	if strings.Contains(mimeType, "image") {
-		log.Warn("extraction: image files are not supported by the text analyser")
-		h.markFailed(doc.OwnerID, doc.ID, "unsupported_image")
-		return
-	}
+	if fileBytes == nil {
+		downloadStart := time.Now()
+		objectPath := strings.TrimPrefix(doc.StoragePath, "documents/")
+		encryptedBytes, err := h.storage.Download("documents", objectPath)
+		if err != nil {
+			log.Error("extraction: download failed", "error", err)
+			h.markFailed(doc.OwnerID, doc.ID, "download_failed")
+			return
+		}
+		log.Info("extraction: timing", "stage", "download", "ms", time.Since(downloadStart).Milliseconds())
 
-	objectPath := strings.TrimPrefix(doc.StoragePath, "documents/")
-	encryptedBytes, err := h.storage.Download("documents", objectPath)
-	if err != nil {
-		log.Error("extraction: download failed", "error", err)
-		h.markFailed(doc.OwnerID, doc.ID, "download_failed")
-		return
+		decryptStart := time.Now()
+		fileBytes, err = h.cryptoSvc.Decrypt(ctx, doc.OwnerID, encryptedBytes)
+		if err != nil {
+			log.Error("extraction: decrypt failed", "error", err)
+			h.markFailed(doc.OwnerID, doc.ID, "decrypt_failed")
+			return
+		}
+		log.Info("extraction: timing", "stage", "decrypt", "ms", time.Since(decryptStart).Milliseconds())
 	}
-	fileBytes, err := h.cryptoSvc.Decrypt(ctx, doc.OwnerID, encryptedBytes)
-	if err != nil {
-		log.Error("extraction: decrypt failed", "error", err)
-		h.markFailed(doc.OwnerID, doc.ID, "decrypt_failed")
-		return
-	}
-	log.Info("extraction: file downloaded and decrypted", "bytes", len(fileBytes))
 
 	if err := h.docRepo.UpdateStatus(ctx, doc.OwnerID, doc.ID, model.ExtractionStatusProcessing); err != nil {
 		log.Error("extraction: failed to set processing status", "error", err)
@@ -707,8 +785,16 @@ func (h *DocumentHandler) runExtraction(doc *model.Document) {
 		callbackURL := h.makeCallbackURL(doc.ID, doc.OwnerID)
 		log.Info("extraction: handing off to analyser async")
 		observability.Publish("info", "analyser_async_queued", map[string]any{"doc_id": doc.ID.String()})
-		if asyncErr := h.analyserSvc.AnalyzeFileAsync(ctx, doc.FileName, fileBytes, callbackURL); asyncErr == nil {
+		asyncStarts.Store(doc.ID, extractionStart) // before the call: the callback can arrive first
+		asyncErr := h.analyserSvc.AnalyzeFileAsync(ctx, doc.FileName, fileBytes, callbackURL)
+		if asyncErr == nil {
 			// Goroutine done — the callback handler will call persistExtractionResult.
+			return
+		}
+		asyncStarts.Delete(doc.ID)
+		if errors.Is(asyncErr, service.ErrAnalyserBusy) {
+			// Falling back to the sync endpoint would bypass the analyser's limit.
+			h.markFailed(doc.OwnerID, doc.ID, "analyser_busy")
 			return
 		}
 		log.Warn("extraction: async endpoint unavailable, falling back to sync")
@@ -719,7 +805,9 @@ func (h *DocumentHandler) runExtraction(doc *model.Document) {
 	observability.Publish("info", "analyser_call_started", map[string]any{
 		"doc_id": doc.ID.String(),
 	})
+	analyserStart := time.Now()
 	result, err := h.analyserSvc.AnalyzeFile(ctx, doc.FileName, fileBytes)
+	log.Info("extraction: timing", "stage", "analyser", "ms", time.Since(analyserStart).Milliseconds())
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			log.Error("extraction: analyser timed out", "timeout", "20m")
@@ -743,7 +831,37 @@ func (h *DocumentHandler) runExtraction(doc *model.Document) {
 		"findings": len(result.Layer2.Findings),
 	})
 
+	elapsed := time.Since(extractionStart)
+	slog.Info("extraction: analyser completed", "doc_id", doc.ID, "elapsed_ms", elapsed.Milliseconds())
+	if h.slams > 0 && elapsed.Milliseconds() > int64(h.slams) {
+		observability.Publish("warn", "extraction_sla_breach", map[string]any{
+			"doc_id":     doc.ID.String(),
+			"elapsed_ms": elapsed.Milliseconds(),
+			"sla_ms":     h.slams,
+		})
+	}
 	h.persistExtractionResult(ctx, doc, result)
+	log.Info("extraction: timing", "stage", "total", "ms", time.Since(extractionStart).Milliseconds())
+}
+
+// summaryOnly reduces a stored explanation to {"summary": ...}. Text that is not
+// JSON with a summary is dropped; clients then show their default line.
+func summaryOnly(explanation *string) *string {
+	if explanation == nil {
+		return nil
+	}
+	var parsed struct {
+		Summary string `json:"summary"`
+	}
+	if err := json.Unmarshal([]byte(*explanation), &parsed); err != nil || parsed.Summary == "" {
+		return nil
+	}
+	out, err := json.Marshal(parsed)
+	if err != nil {
+		return nil
+	}
+	s := string(out)
+	return &s
 }
 
 // emitExtractionNotifications creates in-app rows according to user notification preferences.
@@ -865,11 +983,43 @@ func inferDocumentType(result *service.PipelineResult, fileType *string) string 
 	return "other"
 }
 
+// reportDateLayouts are the formats lab reports print. Numeric ones are day first,
+// as in India.
+var reportDateLayouts = []string{
+	"2006-01-02", "2006/01/02",
+	"2/1/2006", "2-1-2006", "2.1.2006",
+	"2/1/06", "2-1-06",
+	"2-Jan-2006", "2/Jan/2006", "2 Jan 2006", "2 Jan, 2006", "2-Jan-06",
+	"2 January 2006", "Jan 2, 2006", "January 2, 2006",
+}
+
+// parseReportDate reads a printed report date, ignoring any time after it. It
+// returns nil for a missing, unreadable or implausible date.
+func parseReportDate(raw *string, now time.Time) *time.Time {
+	if raw == nil {
+		return nil
+	}
+	fields := strings.Fields(isoTimeSeparator.ReplaceAllString(*raw, "$1 "))
+	// Longest prefix first: "2 Jan 2006" spans three fields, "02/01/2006 10:30 AM" one.
+	for n := min(len(fields), 3); n > 0; n-- {
+		candidate := strings.TrimRight(strings.Join(fields[:n], " "), ",")
+		for _, layout := range reportDateLayouts {
+			t, err := time.Parse(layout, candidate)
+			if err == nil && t.Year() >= 1990 && t.Before(now.AddDate(0, 0, 2)) {
+				return &t
+			}
+		}
+	}
+	return nil
+}
+
 func parseRangeBounds(rangeStr *string) (*float64, *float64) {
 	if rangeStr == nil || strings.TrimSpace(*rangeStr) == "" {
 		return nil, nil
 	}
 	s := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(*rangeStr), "–", "-"), "—", "-")
+
+	s = spacedDash.ReplaceAllString(s, "-") // "12.0 - 15.5 g/dL" -> "12.0-15.5 g/dL"
 
 	var low, high float64
 	if _, err := fmt.Sscanf(s, "%f-%f", &low, &high); err == nil {

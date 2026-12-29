@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	sentry "github.com/getsentry/sentry-go"
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/joho/godotenv"
@@ -46,6 +47,18 @@ func main() {
 	if err != nil {
 		slog.Error("failed to load config", "error", err)
 		os.Exit(1)
+	}
+
+	if cfg.SentryDSN != "" {
+		if err := sentry.Init(sentry.ClientOptions{
+			Dsn:              cfg.SentryDSN,
+			TracesSampleRate: 0.1,
+		}); err != nil {
+			slog.Warn("sentry init failed", "error", err)
+		} else {
+			slog.Info("sentry initialised")
+			defer sentry.Flush(2 * time.Second)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -92,7 +105,7 @@ func main() {
 	}
 
 	storageClient := storage.NewSupabaseStorage(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
-	analyserSvc := service.NewAnalyserService(cfg.AnalyserURL)
+	analyserSvc := service.NewAnalyserService(cfg.AnalyserURL, cfg.AnalyserAPIKey)
 
 	docRepo := repository.NewDocumentRepository(pool, cryptoSvc)
 	hvRepo := repository.NewHealthValueRepository(pool, cryptoSvc)
@@ -104,7 +117,7 @@ func main() {
 	authAdmin := supabaseauth.NewAdminClient(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
 	privacyHandler := handler.NewPrivacyHandler(accessEventRepo, docRepo, profileRepo, familyRepo, hvRepo, storageClient, authAdmin)
 
-	docHandler := handler.NewDocumentHandler(ctx, docRepo, hvRepo, profileRepo, familyRepo, notifRepo, storageClient, analyserSvc, cryptoSvc, cfg.CallbackBaseURL, callbackSecret)
+	docHandler := handler.NewDocumentHandler(ctx, docRepo, hvRepo, profileRepo, familyRepo, notifRepo, storageClient, analyserSvc, cryptoSvc, cfg.CallbackBaseURL, callbackSecret, cfg.ExtractionStaleMinutes, cfg.ExtractionSLAMs)
 	extractionHandler := handler.NewExtractionHandler(ctx, docRepo, hvRepo, profileRepo, familyRepo, notifRepo, storageClient, analyserSvc, cryptoSvc, cfg.CallbackBaseURL, callbackSecret)
 	dashboardHandler := handler.NewDashboardHandler(docRepo, familyRepo)
 	familyHandler := handler.NewFamilyHandler(familyRepo, profileRepo, cfg.FamilyLimitFree, cfg.FamilyLimitPro)
@@ -112,7 +125,7 @@ func main() {
 	notifHandler := handler.NewNotificationHandler(profileRepo, notifRepo)
 	razorpayHandler := handler.NewRazorpayHandler(profileRepo, paymentEventRepo, cfg.RazorpayWebhookSecret)
 	subscriptionHandler := handler.NewSubscriptionHandler(paymentEventRepo, profileRepo, cfg.RazorpayKeyID, cfg.RazorpayKeySecret)
-	healthHandler := handler.NewHealthHandler(pool)
+	healthHandler := handler.NewHealthHandler(pool, cfg.AnalyserURL)
 	devLogsHandler := handler.NewDevLogsHandler(logHub, cfg.IsDevelopment())
 
 	// H2: rate limiter for document uploads (10 uploads per user per hour).
@@ -127,7 +140,11 @@ func main() {
 	r.Use(middleware.RequestLogger(logHub))
 	r.Use(chimw.Recoverer)
 	r.Use(middleware.CORS)            // C2: allowlist-based
-	r.Use(middleware.SecurityHeaders) // M7: CSP + X-Frame-Options etc.
+	r.Use(middleware.SecurityHeaders) // M7: CSP + X-Frame-Options + HSTS
+	r.Use(middleware.ResponseTime)    // X-Response-Time header on every response
+	if cfg.IsProduction() {
+		r.Use(middleware.HTTPSRedirect) // redirect HTTP → HTTPS via X-Forwarded-Proto
+	}
 	// Note: Timeout is NOT applied globally — the SSE log stream needs no deadline.
 	// It is applied per-group below for all non-streaming routes.
 
@@ -135,6 +152,8 @@ func main() {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(middleware.Auth(keyfunc))
+		// Authenticated health check — checks DB + analyser connectivity; used by ops tooling.
+		r.Get("/health/detailed", healthHandler.DetailedCheck)
 		// SSE log stream — no timeout so the connection stays open indefinitely.
 		r.Get("/dev/logs/stream", devLogsHandler.Stream)
 

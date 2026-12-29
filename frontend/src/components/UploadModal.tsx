@@ -205,7 +205,7 @@ export function UploadModal({ isOpen, onClose, onUploadComplete }: UploadModalPr
             return false
           },
           controller.signal,
-          { initial: 2000, max: 30_000, factor: 1.5 },
+          { initial: 2000, max: 5_000, factor: 1.5 },
         )
       } finally {
         clearTimeout(bgTimer)

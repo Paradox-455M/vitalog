@@ -15,6 +15,8 @@ import { ToastProvider } from './components/Toast'
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      // Health data (documents, health values) stays fresh for 30s.
+      // Static reference data (biomarkers, family members) is overridden per-hook to 5 minutes.
       staleTime: 30_000,
       retry: 1,
     },

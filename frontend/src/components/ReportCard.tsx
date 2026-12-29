@@ -32,7 +32,8 @@ export interface FlaggedValue {
 interface ReportCardProps {
   report: ReportRow
   flaggedValues?: FlaggedValue[]
-  onMenuClick?: (reportId: string) => void
+  /** Asks the page to delete this report; the menu offers Delete only when set. */
+  onDelete?: (reportId: string) => void
 }
 
 function parseSummary(explanationText: string | null): string {
@@ -58,7 +59,7 @@ function StatusChip({ status }: { status: ReportRow['extraction_status'] }) {
   )
 }
 
-export const ReportCard = memo(function ReportCard({ report, flaggedValues = [], onMenuClick }: ReportCardProps) {
+export const ReportCard = memo(function ReportCard({ report, flaggedValues = [], onDelete }: ReportCardProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
@@ -108,7 +109,7 @@ export const ReportCard = memo(function ReportCard({ report, flaggedValues = [],
   function handleMenuAction(action: string) {
     setMenuOpen(false)
     if (action === 'view') navigate(`/reports/${report.id}`)
-    onMenuClick?.(report.id)
+    if (action === 'delete') onDelete?.(report.id)
   }
 
   return (
@@ -173,25 +174,20 @@ export const ReportCard = memo(function ReportCard({ report, flaggedValues = [],
                 <span className="material-symbols-outlined text-lg" aria-hidden="true">visibility</span>
                 View
               </button>
-              <button
-                ref={el => { menuItemsRef.current[1] = el }}
-                role="menuitem"
-                onClick={() => handleMenuAction('share')}
-                className="w-full flex items-center gap-3 px-4 py-2 text-sm text-on-surface hover:bg-surface-container transition-colors text-left focus:bg-surface-container focus:outline-none"
-              >
-                <span className="material-symbols-outlined text-lg" aria-hidden="true">share</span>
-                Share
-              </button>
-              <hr className="my-1 border-outline-variant/20" aria-hidden="true" />
-              <button
-                ref={el => { menuItemsRef.current[2] = el }}
-                role="menuitem"
-                onClick={() => handleMenuAction('delete')}
-                className="w-full flex items-center gap-3 px-4 py-2 text-sm text-error hover:bg-error-container/30 transition-colors text-left focus:bg-error-container/30 focus:outline-none"
-              >
-                <span className="material-symbols-outlined text-lg" aria-hidden="true">delete</span>
-                Delete
-              </button>
+              {onDelete && (
+              <>
+                <hr className="my-1 border-outline-variant/20" aria-hidden="true" />
+                <button
+                  ref={el => { menuItemsRef.current[1] = el }}
+                  role="menuitem"
+                  onClick={() => handleMenuAction('delete')}
+                  className="w-full flex items-center gap-3 px-4 py-2 text-sm text-error hover:bg-error-container/30 transition-colors text-left focus:bg-error-container/30 focus:outline-none"
+                >
+                  <span className="material-symbols-outlined text-lg" aria-hidden="true">delete</span>
+                  Delete
+                </button>
+              </>
+              )}
             </div>
           )}
         </div>

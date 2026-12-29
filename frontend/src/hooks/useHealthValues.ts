@@ -7,6 +7,7 @@ interface UseHealthValuesOptions {
   canonicalName?: string
   fromDate?: string
   toDate?: string
+  flaggedOnly?: boolean
 }
 
 interface UseHealthValuesResult {
@@ -18,12 +19,13 @@ interface UseHealthValuesResult {
 
 export function useHealthValues(options?: UseHealthValuesOptions): UseHealthValuesResult {
   const { data: healthValues = [], isLoading: loading, error, refetch } = useQuery({
-    queryKey: ['health-values', options?.familyMemberId, options?.canonicalName, options?.fromDate, options?.toDate],
+    queryKey: ['health-values', options?.familyMemberId, options?.canonicalName, options?.fromDate, options?.toDate, options?.flaggedOnly],
     queryFn: () => api.healthValues.list({
       family_member_id: options?.familyMemberId,
       canonical_name: options?.canonicalName,
       from_date: options?.fromDate,
       to_date: options?.toDate,
+      flagged: options?.flaggedOnly,
     }),
   })
 

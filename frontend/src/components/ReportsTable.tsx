@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
-import type { ReportRow, FlaggedValue } from './ReportCard'
+import type { ReportRow } from './ReportCard'
 import { ConfirmModal } from './ConfirmModal'
 import { getReportPrimaryTitle, getReportSubtitle } from '../lib/reportDisplay'
 
@@ -30,14 +30,22 @@ function iconBgClass(documentType: string | null | undefined, fileName: string):
   return 'bg-surface-container-high text-outline'
 }
 
+const PROCESSING = { label: 'Processing', className: 'bg-surface-container-high text-outline border border-outline-variant' }
+
+const STATUS: Record<ReportRow['extraction_status'], { label: string; className: string }> = {
+  complete: { label: 'Complete', className: 'bg-secondary-fixed text-on-secondary-fixed-variant' },
+  processing: PROCESSING,
+  pending: PROCESSING,
+  failed: { label: 'Failed', className: 'bg-error-container text-on-error-container' },
+}
+
 interface ReportsTableProps {
   reports: ReportRow[]
-  flaggedMap: Map<string, FlaggedValue[]>
   loading: boolean
   onDelete?: (id: string) => Promise<void>
 }
 
-export function ReportsTable({ reports, flaggedMap, loading, onDelete }: ReportsTableProps) {
+export function ReportsTable({ reports, loading, onDelete }: ReportsTableProps) {
   const navigate = useNavigate()
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -50,8 +58,15 @@ export function ReportsTable({ reports, flaggedMap, loading, onDelete }: Reports
         setMenuOpenId(null)
       }
     }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMenuOpenId(null)
+    }
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleEscape)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleEscape)
+    }
   }, [])
 
   const handleDownload = useCallback(async (e: React.MouseEvent, docId: string) => {
@@ -88,8 +103,8 @@ export function ReportsTable({ reports, flaggedMap, loading, onDelete }: Reports
   }
 
   return (
-    <div className="bg-surface-container-lowest rounded-xl border border-outline-variant overflow-hidden">
-      <div className="grid grid-cols-12 gap-4 px-6 py-4 bg-surface-container-low border-b border-outline-variant text-[10px] uppercase tracking-wider font-bold text-outline">
+    <div className="bg-surface-container-lowest rounded-xl border border-outline-variant">
+      <div className="hidden sm:grid grid-cols-12 gap-4 px-6 py-4 rounded-t-xl bg-surface-container-low border-b border-outline-variant text-[10px] uppercase tracking-wider font-bold text-outline">
         <div className="col-span-5 sm:col-span-5">Report details</div>
         <div className="col-span-2 hidden sm:block">Date</div>
         <div className="col-span-3 sm:col-span-2">Status</div>
@@ -99,27 +114,8 @@ export function ReportsTable({ reports, flaggedMap, loading, onDelete }: Reports
       {reports.map((r) => {
         const primaryTitle = getReportPrimaryTitle(r.lab_name, r.report_date, r.file_name)
         const subtitle = getReportSubtitle(r.lab_name, r.report_date, r.file_name)
-        const flagged = flaggedMap.get(r.id) ?? []
-        const needsAttention = r.extraction_status === 'complete' && flagged.length > 0
-        const statusLabel =
-          r.extraction_status === 'complete'
-            ? needsAttention
-              ? 'Out of range'
-              : 'Processed'
-            : r.extraction_status === 'processing' || r.extraction_status === 'pending'
-              ? 'Processing'
-              : r.extraction_status === 'failed'
-                ? 'Failed'
-                : 'Processed'
-
-        const statusClass =
-          r.extraction_status === 'complete'
-            ? needsAttention
-              ? 'bg-tertiary-fixed text-on-tertiary-fixed-variant border border-tertiary'
-              : 'bg-secondary-fixed text-on-secondary-fixed-variant'
-            : r.extraction_status === 'failed'
-              ? 'bg-error-container text-on-error-container'
-              : 'bg-surface-container-high text-outline border border-outline-variant'
+        // Processing state only; "pending" is shown as Processing.
+        const { label: statusLabel, className: statusClass } = STATUS[r.extraction_status]
 
         const canView = r.extraction_status === 'complete'
         const processing = r.extraction_status === 'processing' || r.extraction_status === 'pending'
@@ -131,12 +127,14 @@ export function ReportsTable({ reports, flaggedMap, loading, onDelete }: Reports
             tabIndex={0}
             onClick={() => navigate(`/reports/${r.id}`)}
             onKeyDown={(e) => {
+              // Keys pressed on the row's own buttons and links must not open the report.
+              if (e.target !== e.currentTarget) return
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault()
                 navigate(`/reports/${r.id}`)
               }
             }}
-            className="grid grid-cols-12 gap-4 px-4 sm:px-6 py-5 items-center border-b border-outline-variant hover:bg-surface-container-lowest transition-colors cursor-pointer group last:border-b-0"
+            className="grid grid-cols-12 gap-4 px-4 sm:px-6 py-5 items-center border-b border-outline-variant hover:bg-surface-container-lowest transition-colors cursor-pointer group last:border-b-0 last:rounded-b-xl"
           >
             <div className="col-span-12 sm:col-span-5 flex items-center gap-4 min-w-0">
               <div
@@ -253,7 +251,7 @@ export function ReportsTable({ reports, flaggedMap, loading, onDelete }: Reports
         onClose={() => setPendingDeleteId(null)}
         onConfirm={handleConfirmDelete}
         title="Delete report"
-        description="This will permanently remove the report and all its extracted health values. This cannot be undone."
+        description="This removes the report and its health values from your account."
         confirmLabel="Delete"
         variant="danger"
         loading={deletingId !== null && pendingDeleteId === null}

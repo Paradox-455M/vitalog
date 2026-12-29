@@ -1,8 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,7 +62,7 @@ func TestAnalyserServiceAnalyzeFileUsesDirectJSONEndpoint(t *testing.T) {
 	}))
 	defer server.Close()
 
-	svc := NewAnalyserService(server.URL)
+	svc := NewAnalyserService(server.URL, "")
 	result, err := svc.AnalyzeFile(context.Background(), "report.pdf", []byte("%PDF-1.4"))
 	if err != nil {
 		t.Fatalf("AnalyzeFile returned error: %v", err)
@@ -86,12 +90,42 @@ func TestAnalyserServiceAnalyzeFileReportsNon2xxBody(t *testing.T) {
 	}))
 	defer server.Close()
 
-	svc := NewAnalyserService(server.URL)
+	svc := NewAnalyserService(server.URL, "")
 	_, err := svc.AnalyzeFile(context.Background(), "report.pdf", []byte("%PDF-1.4"))
 	if err == nil {
 		t.Fatal("AnalyzeFile returned nil error, want non-2xx error")
 	}
 	if !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "analyser unavailable") {
 		t.Fatalf("error = %q, want status and response body", err.Error())
+	}
+}
+
+func TestMultipartContentTypeComesFromFileContent(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n0000")
+	body, _, err := buildMultipartBody("photo-without-extension", png, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "Content-Type: image/png") {
+		t.Fatalf("expected image/png part, got %q", body)
+	}
+}
+
+func TestFlattenPNGPutsTransparencyOnWhite(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	img.Set(0, 0, color.NRGBA{A: 255}) // black ink; the other pixel stays transparent
+	in := &bytes.Buffer{}
+	if err := png.Encode(in, img); err != nil {
+		t.Fatal(err)
+	}
+	out, err := png.Decode(bytes.NewReader(flattenPNG(in.Bytes())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _, a := out.At(1, 0).RGBA(); r != 0xffff || a != 0xffff {
+		t.Fatalf("background not white: r=%x a=%x", r, a)
+	}
+	if r, _, _, _ := out.At(0, 0).RGBA(); r != 0 {
+		t.Fatalf("ink changed: r=%x", r)
 	}
 }

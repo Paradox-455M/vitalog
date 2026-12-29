@@ -10,19 +10,20 @@ import { LoginPage } from './pages/LoginPage'
 import { SignupPage } from './pages/SignupPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { DashboardPage } from './pages/DashboardPage'
-import { SettingsPage } from './pages/SettingsPage'
-import { NotificationSettingsPage } from './pages/NotificationSettingsPage'
-import { PrivacyPage } from './pages/PrivacyPage'
-import { SubscriptionPage } from './pages/SubscriptionPage'
-import { BiomarkerLibraryPage } from './pages/BiomarkerLibraryPage'
-import { InsightsPage } from './pages/InsightsPage'
 import { NotificationInboxPage } from './pages/NotificationInboxPage'
 
-// Lazy — heavy Recharts-backed pages
+// Lazy — loaded when first visited
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })))
 const ReportDetailPage = lazy(() => import('./pages/ReportDetailPage').then((m) => ({ default: m.ReportDetailPage })))
 const HealthTimelinePage = lazy(() => import('./pages/HealthTimelinePage').then((m) => ({ default: m.HealthTimelinePage })))
 const FamilyPage = lazy(() => import('./pages/FamilyPage').then((m) => ({ default: m.FamilyPage })))
+
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })))
+const NotificationSettingsPage = lazy(() => import('./pages/NotificationSettingsPage').then((m) => ({ default: m.NotificationSettingsPage })))
+const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })))
+const SubscriptionPage = lazy(() => import('./pages/SubscriptionPage').then((m) => ({ default: m.SubscriptionPage })))
+const BiomarkerLibraryPage = lazy(() => import('./pages/BiomarkerLibraryPage').then((m) => ({ default: m.BiomarkerLibraryPage })))
+const InsightsPage = lazy(() => import('./pages/InsightsPage').then((m) => ({ default: m.InsightsPage })))
 
 // Dev-only — lazy so it never lands in the production bundle
 const DevLogsPage = import.meta.env.DEV
@@ -69,13 +70,25 @@ export default function App() {
             <Route path="/family" element={
               <Suspense fallback={<PageSkeleton />}><FamilyPage /></Suspense>
             } />
-            <Route path="/biomarkers" element={<BiomarkerLibraryPage />} />
-            <Route path="/insights" element={<InsightsPage />} />
+            <Route path="/biomarkers" element={
+              <Suspense fallback={<PageSkeleton />}><BiomarkerLibraryPage /></Suspense>
+            } />
+            <Route path="/insights" element={
+              <Suspense fallback={<PageSkeleton />}><InsightsPage /></Suspense>
+            } />
             <Route path="/notifications" element={<NotificationInboxPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/settings/notifications" element={<NotificationSettingsPage />} />
-            <Route path="/settings/privacy" element={<PrivacyPage />} />
-            <Route path="/settings/subscription" element={<SubscriptionPage />} />
+            <Route path="/settings" element={
+              <Suspense fallback={<PageSkeleton />}><SettingsPage /></Suspense>
+            } />
+            <Route path="/settings/notifications" element={
+              <Suspense fallback={<PageSkeleton />}><NotificationSettingsPage /></Suspense>
+            } />
+            <Route path="/settings/privacy" element={
+              <Suspense fallback={<PageSkeleton />}><PrivacyPage /></Suspense>
+            } />
+            <Route path="/settings/subscription" element={
+              <Suspense fallback={<PageSkeleton />}><SubscriptionPage /></Suspense>
+            } />
             {import.meta.env.DEV && DevLogsPage && (
               <Route path="/dev/logs" element={
                 <Suspense fallback={<PageSkeleton />}><DevLogsPage /></Suspense>

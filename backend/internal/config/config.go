@@ -15,6 +15,7 @@ type Config struct {
 	SupabaseJWTSecret      string
 	AnthropicAPIKey        string
 	AnalyserURL            string
+	AnalyserAPIKey         string // optional; exempts the backend from the analyser's rate limit
 	RazorpayWebhookSecret  string
 	RazorpayKeyID          string
 	RazorpayKeySecret      string
@@ -25,6 +26,14 @@ type Config struct {
 	// Plan limits (overridable without redeploy)
 	FamilyLimitFree int
 	FamilyLimitPro  int
+	// TLS (optional — for self-hosted deployments; cloud platforms terminate TLS at the proxy)
+	TLSCertFile string
+	TLSKeyFile  string
+	// Sentry (optional — skip silently if unset in local dev)
+	SentryDSN string
+	// Extraction observability
+	ExtractionStaleMinutes int // minutes before a stuck "processing" doc is marked failed (default 25)
+	ExtractionSLAMs        int // SLA threshold in ms; breaches are logged as warnings (default 15000)
 }
 
 func Load() (*Config, error) {
@@ -37,6 +46,7 @@ func Load() (*Config, error) {
 		SupabaseJWTSecret:      os.Getenv("SUPABASE_JWT_SECRET"),
 		AnthropicAPIKey:        os.Getenv("ANTHROPIC_API_KEY"),
 		AnalyserURL:            os.Getenv("ANALYSER_URL"),
+		AnalyserAPIKey:         os.Getenv("ANALYSER_API_KEY"),
 		RazorpayWebhookSecret:  os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
 		RazorpayKeyID:          os.Getenv("RAZORPAY_KEY_ID"),
 		RazorpayKeySecret:      os.Getenv("RAZORPAY_KEY_SECRET"),
@@ -45,6 +55,11 @@ func Load() (*Config, error) {
 		FamilyLimitPro:         getEnvInt("FAMILY_LIMIT_PRO", 5),
 		CallbackBaseURL:        getEnv("CALLBACK_BASE_URL", "http://localhost:8080"),
 		CallbackSecret:         os.Getenv("EXTRACTION_CALLBACK_SECRET"),
+		TLSCertFile:            os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:             os.Getenv("TLS_KEY_FILE"),
+		SentryDSN:              os.Getenv("SENTRY_DSN"),
+		ExtractionStaleMinutes: getEnvInt("EXTRACTION_STALE_MINUTES", 25),
+		ExtractionSLAMs:        getEnvInt("EXTRACTION_SLA_MS", 15000),
 	}
 
 	if err := cfg.validate(); err != nil {

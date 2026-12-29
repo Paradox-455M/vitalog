@@ -4,6 +4,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../auth/authContext'
 import { ReportCard, type ReportRow, type FlaggedValue } from '../components/ReportCard'
 import { UploadModal } from '../components/UploadModal'
+import { ConfirmModal } from '../components/ConfirmModal'
+import { useToast } from '../components/Toast'
 import { TopBar } from '../components/TopBar'
 import { useDocuments } from '../hooks/useDocuments'
 import { useHealthValues } from '../hooks/useHealthValues'
@@ -56,11 +58,14 @@ function FlaggedRowChip({ hv }: { hv: FlaggedValueRow }) {
 export function DashboardPage() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
+  const { addToast } = useToast()
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const { profile, loading: profileLoading } = useProfile()
   const { activeMemberId } = useFamilyMember()
   const familyOpt = activeMemberId ? { familyMemberId: activeMemberId } : undefined
   const { documents, loading: docsLoading } = useDocuments(familyOpt)
-  const { healthValues: allHealthValues, loading: hvLoading } = useHealthValues(familyOpt)
+  const { healthValues: allHealthValues, loading: hvLoading } = useHealthValues({ ...familyOpt, flaggedOnly: true })
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [apiStats, setApiStats] = useState<DashboardStats | null>(null)
   const [statsLoading, setStatsLoading] = useState(true)
@@ -83,6 +88,26 @@ export function DashboardPage() {
   useEffect(() => {
     void loadStats()
   }, [loadStats])
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteId) return
+    setDeleting(true)
+    try {
+      await api.documents.delete(pendingDeleteId)
+      setPendingDeleteId(null)
+      await Promise.all([
+        ...['documents', 'document-findings', 'health-values', 'timeline', 'profile'].map((key) =>
+          queryClient.invalidateQueries({ queryKey: [key] }),
+        ),
+        loadStats(),
+      ])
+    } catch {
+      setPendingDeleteId(null)
+      addToast({ type: 'error', title: 'Could not delete the report' })
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   const loading = docsLoading || hvLoading
 
@@ -178,6 +203,10 @@ export function DashboardPage() {
   const reportCount = apiStats?.report_count ?? 0
   const flaggedCountStat = apiStats?.flagged_count ?? 0
   const valuesTracked = apiStats?.values_tracked ?? 0
+  const failedCount = useMemo(
+    () => documents.filter((doc) => doc.extraction_status === 'failed').length,
+    [documents],
+  )
 
   return (
     <div className="flex-1 h-screen overflow-y-auto scroll-smooth">
@@ -201,7 +230,7 @@ export function DashboardPage() {
             <>
               <div className="bg-stat-card p-6 rounded-xl flex flex-col justify-between h-32">
                 <span className="text-xs font-bold text-on-surface-variant uppercase tracking-widest">
-                  Reports uploaded
+                  Reports processed
                 </span>
                 <span className="text-4xl font-serif font-bold text-primary">{apiStats?.report_count ?? 0}</span>
               </div>
@@ -237,22 +266,34 @@ export function DashboardPage() {
             <h2 id={execHeadingId} className="font-serif text-lg font-bold text-on-surface mb-2">
               At a glance
             </h2>
-            {reportCount === 0 ? (
+            {reportCount === 0 && failedCount > 0 ? (
+              <p className="text-sm text-on-surface-variant leading-relaxed">
+                <strong className="text-on-surface">{failedCount}</strong>{' '}
+                {failedCount === 1 ? 'report' : 'reports'} couldn&apos;t be processed. Your files are saved —{' '}
+                <Link
+                  to="/reports"
+                  className="text-primary font-bold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 rounded"
+                >
+                  open them to retry
+                </Link>
+                .
+              </p>
+            ) : reportCount === 0 ? (
               <p className="text-sm text-on-surface-variant leading-relaxed">
                 Upload a lab report to build your dashboard. We will extract values, flag anything outside the lab
                 reference range, and summarize it in plain language.
               </p>
             ) : flaggedCountStat === 0 ? (
               <p className="text-sm text-on-surface-variant leading-relaxed">
-                You have <strong className="text-on-surface">{reportCount}</strong>{' '}
-                {reportCount === 1 ? 'report' : 'reports'} on file and{' '}
+                You have <strong className="text-on-surface">{reportCount}</strong> processed{' '}
+                {reportCount === 1 ? 'report' : 'reports'} and{' '}
                 <strong className="text-on-surface">{valuesTracked}</strong> tracked results. Everything we parsed is
                 within the lab reference range. Keep uploading new reports to track changes over time.
               </p>
             ) : (
               <>
                 <p className="text-sm text-on-surface-variant leading-relaxed">
-                  You have <strong className="text-on-surface">{reportCount}</strong>{' '}
+                  You have <strong className="text-on-surface">{reportCount}</strong> processed{' '}
                   {reportCount === 1 ? 'report' : 'reports'} and{' '}
                   <strong className="text-on-surface">{valuesTracked}</strong> tracked results.{' '}
                   <strong className="text-on-surface">{flaggedCountStat}</strong>{' '}
@@ -334,7 +375,7 @@ export function DashboardPage() {
                     key={report.id}
                     report={report}
                     flaggedValues={recentFlaggedMap.get(report.id)}
-                    onMenuClick={() => undefined}
+                    onDelete={setPendingDeleteId}
                   />
                 ))
               )}
@@ -360,9 +401,11 @@ export function DashboardPage() {
                 </span>
                 <p className="font-semibold text-on-surface text-sm">No out-of-range values</p>
                 <p className="text-on-surface-variant text-xs">
-                  {apiStats?.report_count === 0
-                    ? 'Upload a report to see your health snapshot.'
-                    : 'All tracked results are within lab reference ranges.'}
+                  {apiStats?.report_count === 0 && failedCount > 0
+                    ? 'Processing failed — open a report below to retry.'
+                    : apiStats?.report_count === 0
+                      ? 'Upload a report to see your health snapshot.'
+                      : 'All tracked results are within lab reference ranges.'}
                 </p>
               </div>
             ) : (
@@ -494,6 +537,17 @@ export function DashboardPage() {
           </section>
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={pendingDeleteId !== null}
+        onClose={() => setPendingDeleteId(null)}
+        onConfirm={handleConfirmDelete}
+        title="Delete report"
+        description="This removes the report and its health values from your account."
+        confirmLabel="Delete"
+        variant="danger"
+        loading={deleting}
+      />
 
       <UploadModal isOpen={showUploadModal} onClose={() => setShowUploadModal(false)} />
     </div>

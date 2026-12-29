@@ -9,6 +9,7 @@ export function SignupPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [consent, setConsent] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const navigate = useNavigate()
@@ -133,10 +134,25 @@ export function SignupPage() {
           <p className="text-sm text-error mt-1">{error}</p>
         )}
 
+        {/* DPDP consent */}
+        <label className="flex items-start gap-3 cursor-pointer group">
+          <input
+            type="checkbox"
+            checked={consent}
+            onChange={(e) => setConsent(e.target.checked)}
+            required
+            className="mt-1 h-4 w-4 rounded border-outline-variant accent-primary shrink-0"
+          />
+          <span className="text-xs text-on-surface-variant leading-relaxed">
+            I consent to Vitalog processing my health documents for personal analytics. AI analysis may occur on servers outside India (Anthropic, US).{' '}
+            <a href="/settings/privacy" className="text-primary hover:underline">Privacy Policy</a>.
+          </span>
+        </label>
+
         {/* CTA button */}
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || !consent}
           className="w-full py-4 bg-primary text-on-primary font-semibold rounded-full hover:shadow-lg hover:opacity-90 active:scale-[0.98] transition-all duration-300 mt-2 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
         >
           {loading ? (

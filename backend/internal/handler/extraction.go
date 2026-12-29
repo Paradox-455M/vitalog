@@ -43,7 +43,7 @@ func NewExtractionHandler(
 ) *ExtractionHandler {
 	return &ExtractionHandler{
 		docRepo: docRepo,
-		docH:    NewDocumentHandler(serverCtx, docRepo, hvRepo, profileRepo, familyRepo, notifRepo, storageClient, analyserSvc, cryptoSvc, callbackBaseURL, callbackSecret),
+		docH:    NewDocumentHandler(serverCtx, docRepo, hvRepo, profileRepo, familyRepo, notifRepo, storageClient, analyserSvc, cryptoSvc, callbackBaseURL, callbackSecret, 0, 0),
 	}
 }
 
@@ -72,6 +72,16 @@ func (h *ExtractionHandler) Extract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Fast-path: explanation already cached — never call AI again.
+	if doc.ExtractionStatus == model.ExtractionStatusComplete &&
+		doc.ExplanationText != nil && *doc.ExplanationText != "" {
+		respondJSON(w, http.StatusOK, map[string]string{
+			"status":      "complete",
+			"document_id": docID.String(),
+		})
+		return
+	}
+
 	if doc.ExtractionStatus == model.ExtractionStatusProcessing {
 		slog.Info("extraction already processing", "doc_id", docID, "user_id", userUUID)
 		observability.Publish("info", "extraction_already_processing", map[string]any{
@@ -90,7 +100,7 @@ func (h *ExtractionHandler) Extract(w http.ResponseWriter, r *http.Request) {
 		"doc_id":  docID.String(),
 		"user_id": userUUID.String(),
 	})
-	go h.docH.runExtraction(doc)
+	go h.docH.runExtraction(doc, nil)
 
 	respondJSON(w, http.StatusAccepted, map[string]string{
 		"status":      "processing",
@@ -173,6 +183,13 @@ func (h *ExtractionHandler) HandleCallback(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(h.docH.serverCtx, 60*time.Second)
 	defer cancel()
 
+	started, timed := asyncStarts.LoadAndDelete(docID)
+	if timed {
+		slog.Info("extraction: timing", "doc_id", docID, "stage", "analyser", "ms", time.Since(started.(time.Time)).Milliseconds())
+	}
 	h.docH.persistExtractionResult(ctx, doc, result)
+	if timed {
+		slog.Info("extraction: timing", "doc_id", docID, "stage", "total", "ms", time.Since(started.(time.Time)).Milliseconds())
+	}
 	respondJSON(w, http.StatusOK, map[string]string{"status": "processed"})
 }

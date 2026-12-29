@@ -111,6 +111,7 @@ type HealthValuesFilter struct {
 	FromDate       *time.Time `json:"from_date"`
 	ToDate         *time.Time `json:"to_date"`
 	Limit          int        `json:"limit"`
+	FlaggedOnly    bool       `json:"flagged_only"`
 }
 
 type DocumentsFilter struct {
@@ -127,6 +128,9 @@ type DocumentsFilter struct {
 
 // FlaggedValueSummary is the slim per-biomarker payload embedded in list responses.
 type FlaggedValueSummary struct {
+	ID            uuid.UUID `json:"id"`
+	ReferenceLow  *float64  `json:"reference_low"`
+	ReferenceHigh *float64  `json:"reference_high"`
 	CanonicalName string   `json:"canonical_name"`
 	DisplayName   string   `json:"display_name"`
 	Value         float64  `json:"value"`

@@ -116,19 +116,6 @@ export function HomePage() {
 
             {/* Right: Mock Report Card */}
             <div className="relative">
-              {/* Floating top-right chip */}
-              <div className="absolute -top-12 -right-8 bg-white rounded-2xl p-4 shadow-[0px_12px_32px_rgba(27,28,24,0.06)] z-20 w-48 border border-outline-variant/10">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[10px] font-bold text-on-surface-variant uppercase">Haemoglobin</span>
-                  <span className="text-[10px] font-bold text-secondary">↑ Improved</span>
-                </div>
-                <div className="text-lg font-serif font-bold text-primary">13.8 g/dL</div>
-                <div className="mt-2 flex space-x-1 h-2">
-                  <div className="flex-1 bg-primary rounded-full" />
-                  <div className="flex-1 bg-primary/30 rounded-full" />
-                </div>
-              </div>
-
               {/* Main card */}
               <div className="bg-white rounded-3xl p-8 shadow-[0px_12px_32px_rgba(27,28,24,0.06)] relative z-10 w-full max-w-lg mx-auto">
                 <div className="flex items-center justify-between mb-8">
@@ -200,19 +187,35 @@ export function HomePage() {
                 </div>
               </div>
 
-              {/* Floating bottom-left chip */}
-              <div className="absolute -bottom-6 -left-12 bg-forest text-on-primary rounded-2xl p-5 shadow-[0px_12px_32px_rgba(27,28,24,0.06)] z-20 w-48">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-white/10 rounded-lg">
-                    <span className="material-symbols-outlined text-white text-lg">folder_shared</span>
+              {/* Summary chips, docked under the report card */}
+              <div className="mt-4 grid grid-cols-2 gap-4 w-full max-w-lg mx-auto">
+                {/* Haemoglobin chip */}
+                <div className="bg-white rounded-2xl p-4 shadow-[0px_12px_32px_rgba(27,28,24,0.06)] border border-outline-variant/10">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[10px] font-bold text-on-surface-variant uppercase">Haemoglobin</span>
+                    <span className="text-[10px] font-bold text-secondary">↑ Improved</span>
                   </div>
-                  <div>
-                    <div className="text-xs font-body opacity-70 leading-none mb-1">Total Assets</div>
-                    <div className="text-sm font-serif font-bold leading-none">24 reports</div>
+                  <div className="text-lg font-serif font-bold text-primary">13.8 g/dL</div>
+                  <div className="mt-2 flex space-x-1 h-2">
+                    <div className="flex-1 bg-primary rounded-full" />
+                    <div className="flex-1 bg-primary/30 rounded-full" />
                   </div>
                 </div>
-                <div className="mt-3 pt-3 border-t border-white/10 text-[10px] font-body opacity-80 uppercase tracking-widest">
-                  3 family profiles
+
+                {/* Reports chip */}
+                <div className="bg-forest text-on-primary rounded-2xl p-5 shadow-[0px_12px_32px_rgba(27,28,24,0.06)]">
+                  <div className="flex items-center space-x-3">
+                    <div className="p-2 bg-white/10 rounded-lg">
+                      <span className="material-symbols-outlined text-white text-lg">folder_shared</span>
+                    </div>
+                    <div>
+                      <div className="text-xs font-body opacity-70 leading-none mb-1">Total Assets</div>
+                      <div className="text-sm font-serif font-bold leading-none">24 reports</div>
+                    </div>
+                  </div>
+                  <div className="mt-3 pt-3 border-t border-white/10 text-[10px] font-body opacity-80 uppercase tracking-widest">
+                    3 family profiles
+                  </div>
                 </div>
               </div>
             </div>
@@ -285,12 +288,12 @@ export function HomePage() {
                   No more Googling "low hemoglobin causes." Vitalog gives you the nuance of your
                   results in the context of your personal health history and age bracket.
                 </p>
-                <button className="text-primary font-bold font-body flex items-center group">
+                <a href="#how-it-works" className="text-primary font-bold font-body flex items-center group">
                   Learn about our AI{' '}
                   <span className="material-symbols-outlined ml-2 transition-transform group-hover:translate-x-1">
                     arrow_forward
                   </span>
-                </button>
+                </a>
               </div>
 
               <div className="flex-1 w-full space-y-4">

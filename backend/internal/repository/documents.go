@@ -274,11 +274,11 @@ func (r *DocumentRepository) GetDashboardStats(ctx context.Context, userID uuid.
 			MAX(d.created_at)                                           AS last_upload_at
 		FROM documents d
 		LEFT JOIN health_values hv ON hv.document_id = d.id
-		WHERE d.owner_id = $1 AND d.deleted_at IS NULL
+		WHERE d.owner_id = $1 AND d.deleted_at IS NULL AND d.extraction_status = $2
 	`
-	args := []interface{}{userID}
+	args := []interface{}{userID, model.ExtractionStatusComplete}
 	if familyMemberID != nil {
-		query += " AND d.family_member_id = $2"
+		query += " AND d.family_member_id = $3"
 		args = append(args, *familyMemberID)
 	}
 	var s model.DashboardStats
@@ -292,6 +292,32 @@ func (r *DocumentRepository) GetDashboardStats(ctx context.Context, userID uuid.
 		return nil, err
 	}
 	return &s, nil
+}
+
+// ListStaleProcessing returns documents whose extraction_status is "processing"
+// and whose created_at is older than the given threshold. Used by the stale detector.
+func (r *DocumentRepository) ListStaleProcessing(ctx context.Context, threshold time.Duration) ([]model.Document, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, owner_id
+		FROM documents
+		WHERE extraction_status = 'processing'
+		  AND created_at < NOW() - $1::interval
+		  AND deleted_at IS NULL
+	`, threshold.String())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var docs []model.Document
+	for rows.Next() {
+		var d model.Document
+		if err := rows.Scan(&d.ID, &d.OwnerID); err != nil {
+			return nil, err
+		}
+		docs = append(docs, d)
+	}
+	return docs, rows.Err()
 }
 
 func (r *DocumentRepository) GetLabNames(ctx context.Context, userID uuid.UUID) ([]string, error) {

@@ -1,12 +1,11 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import type { ReportRow, FlaggedValue } from '../components/ReportCard'
+import type { ReportRow } from '../components/ReportCard'
 import { ReportsTable } from '../components/ReportsTable'
 import { TopBar } from '../components/TopBar'
 import { UploadModal } from '../components/UploadModal'
 import { useDocuments } from '../hooks/useDocuments'
-import { useHealthValues } from '../hooks/useHealthValues'
 import { useFamilyMember } from '../contexts/FamilyMemberContext'
 import { api, type PaginatedDocuments } from '../lib/api'
 import { pollWithBackoff } from '../lib/poll'
@@ -73,7 +72,6 @@ export function ReportsPage() {
   const { addToast } = useToast()
 
   const { documents, loading } = useDocuments()
-  const { healthValues: hvRows } = useHealthValues()
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'complete' | 'processing' | 'failed'>('all')
@@ -90,25 +88,6 @@ export function ReportsPage() {
     ) as unknown as ReportRow[],
     [documents]
   )
-
-  const flaggedMap = useMemo(() => {
-    const docIds = new Set(reports.map((d) => d.id))
-    const map = new Map<string, FlaggedValue[]>()
-    for (const hv of hvRows) {
-      if (!hv.is_flagged || !docIds.has(hv.document_id)) continue
-      const arr = map.get(hv.document_id) ?? []
-      arr.push({
-        id: hv.id,
-        display_name: hv.display_name,
-        value: hv.value,
-        unit: hv.unit,
-        reference_low: hv.reference_low,
-        reference_high: hv.reference_high,
-      })
-      map.set(hv.document_id, arr)
-    }
-    return map
-  }, [reports, hvRows])
 
   useEffect(() => {
     if (!familyFilterId) {
@@ -276,21 +255,19 @@ export function ReportsPage() {
         )}
 
         {/* Search */}
-        <div className="flex justify-center">
-          <div className="relative w-full max-w-md">
-            <label htmlFor="reports-search" className="sr-only">Search reports by name or lab</label>
-            <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-sm" aria-hidden="true">
-              search
-            </span>
-            <input
-              id="reports-search"
-              type="search"
-              placeholder="Search by name or lab..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 bg-surface-container-lowest border border-outline-variant rounded-lg text-sm focus:ring-2 focus:ring-primary/30 focus:outline-none"
-            />
-          </div>
+        <div className="relative w-full max-w-md">
+          <label htmlFor="reports-search" className="sr-only">Search reports by name or lab</label>
+          <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-sm" aria-hidden="true">
+            search
+          </span>
+          <input
+            id="reports-search"
+            type="search"
+            placeholder="Search by name or lab..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full pl-10 pr-4 py-2 bg-surface-container-lowest border border-outline-variant rounded-lg text-sm focus:ring-2 focus:ring-primary/30 focus:outline-none"
+          />
         </div>
 
         {/* Unified filter bar */}
@@ -415,7 +392,6 @@ export function ReportsPage() {
           <>
             <ReportsTable
               reports={pagedReports}
-              flaggedMap={flaggedMap}
               loading={loading}
               onDelete={async (id) => {
                 await api.documents.delete(id)

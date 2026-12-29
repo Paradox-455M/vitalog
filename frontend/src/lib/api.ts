@@ -73,8 +73,11 @@ export const api = {
       to_date?: string
       limit?: number
       offset?: number
+      /** Return full explanations; by default only the summary is sent. */
+      include?: 'findings'
     }) => {
       const searchParams = new URLSearchParams()
+      if (params?.include) searchParams.set('include', params.include)
       if (params?.family_member_id) searchParams.set('family_member_id', params.family_member_id)
       if (params?.document_type) searchParams.set('document_type', params.document_type)
       if (params?.status) searchParams.set('status', params.status)
@@ -140,8 +143,10 @@ export const api = {
       canonical_name?: string
       from_date?: string
       to_date?: string
+      flagged?: boolean
     }) => {
       const searchParams = new URLSearchParams()
+      if (params?.flagged) searchParams.set('flagged', 'true')
       if (params?.family_member_id) searchParams.set('family_member_id', params.family_member_id)
       if (params?.canonical_name) searchParams.set('canonical_name', params.canonical_name)
       if (params?.from_date) searchParams.set('from_date', params.from_date)
@@ -331,6 +336,9 @@ export interface Document {
 }
 
 export interface FlaggedValueSummary {
+  id: string
+  reference_low: number | null
+  reference_high: number | null
   canonical_name: string
   display_name: string
   value: number

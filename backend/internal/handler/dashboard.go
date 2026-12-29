@@ -51,5 +51,6 @@ func (h *DashboardHandler) Stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	SetCacheControl(w, "private, max-age=30")
 	respondJSON(w, http.StatusOK, stats)
 }
